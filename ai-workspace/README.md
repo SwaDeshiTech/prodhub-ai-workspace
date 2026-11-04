@@ -1,6 +1,6 @@
 # AI workspace images
 
-Each language-specific image contains Git, the project runtime, and a pinned OpenCode CLI (`opencode-ai@1.18.29`). The terminal always opens a shell in `/workspace/repository`; run `opencode` when you are ready to start the agent. The OpenCode command loads the workspace `.env` file before it starts, so provider keys are available even in a fresh `kubectl exec` session.
+Each language-specific image contains Git, the project runtime, and a pinned OpenCode CLI (`opencode-ai@1.18.29`). The AI workspace terminal opens in `/workspace/repository` and starts OpenCode automatically. When OpenCode exits, the same session falls back to an interactive shell. Set `PRODHUB_AUTOSTART_OPENCODE=false` on the workspace container to start with a plain shell instead. Workspace credentials are loaded before OpenCode starts, so provider keys are available in fresh terminal sessions.
 
 ## Images
 

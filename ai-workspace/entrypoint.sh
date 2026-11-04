@@ -125,6 +125,42 @@ EOF
   chmod 0755 "$opencode_wrapper_dir/opencode"
 }
 
+configure_workspace_terminal() {
+  opencode_wrapper_dir="/workspace/.opencode/bin"
+  mkdir -p "$opencode_wrapper_dir"
+  cat > "$opencode_wrapper_dir/prodhub-ai-terminal" <<'EOF'
+#!/bin/sh
+
+requested_shell="${1:-sh}"
+case "$requested_shell" in
+  bash|/bin/bash) shell_path=/bin/bash ;;
+  *) shell_path=/bin/sh ;;
+esac
+
+cd /workspace/repository 2>/dev/null || cd /workspace
+if [ -f /workspace/repository/.env ]; then
+  set -a
+  . /workspace/repository/.env
+  set +a
+fi
+if [ -n "${GEMINI_API_KEY:-}" ] && [ -z "${GOOGLE_GENERATIVE_AI_API_KEY:-}" ]; then
+  export GOOGLE_GENERATIVE_AI_API_KEY="$GEMINI_API_KEY"
+fi
+
+if [ "${PRODHUB_AUTOSTART_OPENCODE:-true}" != "false" ] && command -v opencode >/dev/null 2>&1; then
+  printf '\nAI workspace ready. Starting OpenCode...\n\n'
+  opencode
+  exit_code=$?
+  printf '\nOpenCode exited with status %s. Opening the workspace shell...\n\n' "$exit_code"
+else
+  printf '\nAI workspace ready. OpenCode auto-start is disabled or unavailable.\n\n'
+fi
+
+exec "$shell_path" -i
+EOF
+  chmod 0755 "$opencode_wrapper_dir/prodhub-ai-terminal"
+}
+
 set_workspace_ownership() {
   if [ "$(id -u)" -eq 0 ]; then
     chown -R 1001:1001 /workspace/repository
@@ -140,6 +176,7 @@ if [ "${AI_WORKSPACE_STANDALONE:-false}" = "true" ] || [ -z "${AI_REPOSITORY:-}"
   set_workspace_ownership
   rm -f /workspace/.ai-env
   configure_opencode_command
+  configure_workspace_terminal
   echo "Standalone AI workspace ready at /workspace/repository"
   echo "Preview URL: ${PRODHUB_PREVIEW_URL:-not assigned}; application port: ${PORT:-not assigned}"
   exec sleep infinity
@@ -171,10 +208,11 @@ chmod 0600 /workspace/repository/.env
 set_workspace_ownership
 rm -f /workspace/.ai-env /workspace/.scm-credential.json /workspace/.git-token /workspace/.git-askpass /workspace/.git-url
 configure_opencode_command
+configure_workspace_terminal
 echo "Repository ready at /workspace/repository"
 if command -v opencode >/dev/null 2>&1; then
   echo "OpenCode CLI ready: $(opencode --version 2>/dev/null || echo version-unavailable)"
-  echo "Connect to the pod terminal, then run: opencode"
+  echo "OpenCode will start automatically when the AI workspace terminal connects."
 else
   echo "OpenCode CLI is not installed in this workspace image." >&2
 fi
