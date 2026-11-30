@@ -120,6 +120,12 @@ if [ -f /workspace/repository/.env ]; then
   . /workspace/repository/.env
   set +a
 fi
+# The protected workspace credential file wins over repository-provided values.
+if [ -f /workspace/.ai-env ]; then
+  set -a
+  . /workspace/.ai-env
+  set +a
+fi
 exec "$opencode_bin" "\$@"
 EOF
   chmod 0755 "$opencode_wrapper_dir/opencode"
@@ -141,6 +147,11 @@ cd /workspace/repository 2>/dev/null || cd /workspace
 if [ -f /workspace/repository/.env ]; then
   set -a
   . /workspace/repository/.env
+  set +a
+fi
+if [ -f /workspace/.ai-env ]; then
+  set -a
+  . /workspace/.ai-env
   set +a
 fi
 if [ -n "${GEMINI_API_KEY:-}" ] && [ -z "${GOOGLE_GENERATIVE_AI_API_KEY:-}" ]; then
@@ -169,12 +180,12 @@ set_workspace_ownership() {
 
 if [ "${AI_WORKSPACE_STANDALONE:-false}" = "true" ] || [ -z "${AI_REPOSITORY:-}" ]; then
   mkdir -p /workspace/repository
+  # Keep provider credentials outside the repository so a development server
+  # cannot accidentally expose them as a static .env file.
   if [ -f /workspace/.ai-env ]; then
-    cp /workspace/.ai-env /workspace/repository/.env
-    chmod 0600 /workspace/repository/.env
+    chmod 0600 /workspace/.ai-env
   fi
   set_workspace_ownership
-  rm -f /workspace/.ai-env
   configure_opencode_command
   configure_workspace_terminal
   echo "Standalone AI workspace ready at /workspace/repository"
@@ -203,10 +214,9 @@ if ! git clone $git_clone_args "$(cat /workspace/.git-url)" /workspace/repositor
   echo "Repository clone failed; keeping the container alive for debugging." >&2
   exec sleep infinity
 fi
-cp /workspace/.ai-env /workspace/repository/.env
-chmod 0600 /workspace/repository/.env
+chmod 0600 /workspace/.ai-env
 set_workspace_ownership
-rm -f /workspace/.ai-env /workspace/.scm-credential.json /workspace/.git-token /workspace/.git-askpass /workspace/.git-url
+rm -f /workspace/.scm-credential.json /workspace/.git-token /workspace/.git-askpass /workspace/.git-url
 configure_opencode_command
 configure_workspace_terminal
 echo "Repository ready at /workspace/repository"
