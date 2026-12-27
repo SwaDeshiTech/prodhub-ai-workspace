@@ -90,18 +90,14 @@ EOF
 configure_opencode
 write_workspace_instructions
 
-# OpenCode's Google provider uses GOOGLE_GENERATIVE_AI_API_KEY. Keep the
-# Gemini-compatible name as well for tools that still expect GEMINI_API_KEY.
-add_google_api_key_alias() {
-  if [ -s /workspace/.ai-env ] && grep -q '^GEMINI_API_KEY=' /workspace/.ai-env; then
-    sed 's/^GEMINI_API_KEY=/GOOGLE_GENERATIVE_AI_API_KEY=/' /workspace/.ai-env >> /workspace/.ai-env
+# Workspaces do not require an LLM gateway or automatically receive provider
+# keys. Remove only the legacy managed cache; preserve user/project configuration.
+if [ -f /workspace/.ai-env ] || [ -L /workspace/.ai-env ]; then
+  if ! rm -f /workspace/.ai-env; then
+    echo "Legacy provider credential cache could not be removed; it will not be loaded." >&2
   fi
-}
-
-if ! python -c 'import json, os, urllib.request; h={"X-Service-Name":"cloudedge-deployer","uuid":os.environ["AI_USER_ID"]}; t=os.environ.get("AI_PRODHUB_TOKEN"); h["Authorization"]="Bearer "+t if t else None; h={k:v for k,v in h.items() if v}; u=os.environ["AI_PRODHUB_URL"].rstrip("/")+"/credentialProvider/ai-workspace"; d=json.load(urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=10)); names={"OpenAI":"OPENAI_API_KEY","Gemini":"GEMINI_API_KEY","Anthropic":"ANTHROPIC_API_KEY","DeepSeek":"DEEPSEEK_API_KEY","OpenRouter":"OPENROUTER_API_KEY","Meta":"META_API_KEY"}; print("AI credentials received: "+str([{"type":x.get("type"),"keys":sorted(json.loads(x["credentialMetadata"]).keys())} for x in d.get("response",[]) if x.get("credentialMetadata")]), flush=True); out=[]; [out.append(names[x.get("type")]+"="+json.loads(x["credentialMetadata"])["api_key"]) for x in d.get("response",[]) if x.get("credentialMetadata") and x.get("type") in names and json.loads(x["credentialMetadata"]).get("api_key")]; print("AI environment variables: "+str([{"name":v.split("=",1)[0],"configured":bool(v.split("=",1)[1]),"length":len(v.split("=",1)[1])} for v in out]), flush=True); open("/workspace/.ai-env","w").write("\n".join(out)+"\n")'; then
-  echo "AI credentials could not be loaded; continuing with the workspace available for debugging." >&2
 fi
-add_google_api_key_alias
+echo "Provider API key injection is disabled. Configure AI access in your tool if needed."
 
 configure_opencode_command() {
   opencode_wrapper_dir="/workspace/.opencode/bin"
@@ -114,16 +110,10 @@ configure_opencode_command() {
   mkdir -p "$opencode_wrapper_dir"
   cat > "$opencode_wrapper_dir/opencode" <<EOF
 #!/bin/sh
-# kubectl exec starts a fresh shell, so load the workspace credentials for OpenCode itself.
+# Terminal exec starts a fresh shell; load user-managed project configuration.
 if [ -f /workspace/repository/.env ]; then
   set -a
   . /workspace/repository/.env
-  set +a
-fi
-# The protected workspace credential file wins over repository-provided values.
-if [ -f /workspace/.ai-env ]; then
-  set -a
-  . /workspace/.ai-env
   set +a
 fi
 exec "$opencode_bin" "\$@"
@@ -147,11 +137,6 @@ cd /workspace/repository 2>/dev/null || cd /workspace
 if [ -f /workspace/repository/.env ]; then
   set -a
   . /workspace/repository/.env
-  set +a
-fi
-if [ -f /workspace/.ai-env ]; then
-  set -a
-  . /workspace/.ai-env
   set +a
 fi
 if [ -n "${GEMINI_API_KEY:-}" ] && [ -z "${GOOGLE_GENERATIVE_AI_API_KEY:-}" ]; then
@@ -180,11 +165,6 @@ set_workspace_ownership() {
 
 if [ "${AI_WORKSPACE_STANDALONE:-false}" = "true" ] || [ -z "${AI_REPOSITORY:-}" ]; then
   mkdir -p /workspace/repository
-  # Keep provider credentials outside the repository so a development server
-  # cannot accidentally expose them as a static .env file.
-  if [ -f /workspace/.ai-env ]; then
-    chmod 0600 /workspace/.ai-env
-  fi
   set_workspace_ownership
   configure_opencode_command
   configure_workspace_terminal
@@ -214,7 +194,6 @@ if ! git clone $git_clone_args "$(cat /workspace/.git-url)" /workspace/repositor
   echo "Repository clone failed; keeping the container alive for debugging." >&2
   exec sleep infinity
 fi
-chmod 0600 /workspace/.ai-env
 set_workspace_ownership
 rm -f /workspace/.scm-credential.json /workspace/.git-token /workspace/.git-askpass /workspace/.git-url
 configure_opencode_command

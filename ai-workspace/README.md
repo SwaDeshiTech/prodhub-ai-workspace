@@ -1,6 +1,6 @@
 # AI workspace images
 
-Each language-specific image contains Git, the project runtime, and a pinned OpenCode CLI (`opencode-ai@1.18.29`). The AI workspace terminal opens in `/workspace/repository` and starts OpenCode automatically. When OpenCode exits, the same session falls back to an interactive shell. Set `PRODHUB_AUTOSTART_OPENCODE=false` on the workspace container to start with a plain shell instead. Workspace credentials are loaded before OpenCode starts, so provider keys are available in fresh terminal sessions.
+Each language-specific image contains Git, the project runtime, and a pinned OpenCode CLI (`opencode-ai@1.18.29`). The AI workspace terminal opens in `/workspace/repository` and starts OpenCode automatically. When OpenCode exits, the same session falls back to an interactive shell. Set `PRODHUB_AUTOSTART_OPENCODE=false` on the workspace container to start with a plain shell instead. An LLM gateway is optional for starting the workspace. ProdHub does not automatically fetch or inject provider API keys. AI tools may require user-managed authentication or provider configuration.
 
 ## Images
 
@@ -56,3 +56,35 @@ The pipeline logs in to the configured registry, runs the selected variant's
 `artifacts/image.env`.
 
 For AI-enabled ephemeral environments, ProdHub reads `baseImage` from the build profile and derives the corresponding `aiWorkspaceImage` automatically. The entrypoint clones into `/workspace/repository`, loads provider credentials, and keeps the container available for OpenCode and the application runtime.
+
+
+## Provider credentials and admission
+
+The shared entrypoint does not call `/credentialProvider/ai-workspace` and does
+not generate or source the old `/workspace/.ai-env` provider-key cache. A legacy
+managed cache is unlinked on startup, including a symlink without modifying its
+target. Project files, user-managed `.env` values and tool authentication remain
+under the user's control. Repository workspaces still fetch their existing SCM
+credential separately; standalone workspaces need no credential-service call.
+No fallback to platform-wide provider keys is provided when an LLM gateway is
+absent or unavailable. A future gateway integration needs its own scoped runtime
+contract; this change does not invent or claim that integration.
+
+`Workspace admission is unavailable; verify its initialization` is returned by
+ProdHub's workspace capacity/lifecycle checks before a container is started.
+Removing key injection does not repair an uninitialized or unreadable admission
+ledger. Follow the existing ProdHub workspace-budget maintenance migration;
+do not disable capacity/ownership/lifecycle checks or reset an existing ledger.
+
+Run startup regressions without Docker, cloud credentials or a live gateway:
+
+```sh
+python3 -B -m unittest discover -s tests -v
+sh -n ai-workspace/entrypoint.sh ai-workspace/entrypoint-bootstrap.sh
+```
+
+The tests use temporary directories, stub executables and a loopback SCM fixture.
+They do not fetch real credentials or start live workspaces. Source changes must
+be published and consumed by the workspace image/bootstrap before this behavior
+changes in production; existing running processes are not modified by a source
+edit.
