@@ -82,6 +82,55 @@ class EntrypointTest(unittest.TestCase):
         self.assertEqual(target.read_text(), 'preserve this file')
         self.assertFalse((self.workspace / '.ai-env').is_symlink())
 
+    def managed_gateway(self, status=200):
+        owner=self
+        owner.gateway_status=status
+        owner.gateway_requests=[]
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                owner.gateway_requests.append(self.path)
+                if self.path != '/v1/models' or self.headers.get('Authorization') != 'Bearer '+('workspace-fixture-'*4):
+                    self.send_response(401); self.end_headers(); return
+                self.send_response(owner.gateway_status);self.end_headers()
+                self.wfile.write(json.dumps({'data':[{'id':'approved/model','context_window':131072,'max_output_tokens':8192}]}).encode())
+            def log_message(self,*args): pass
+        server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        self.stub('python', '#!/bin/sh\nexec '+sys.executable+' "$@"\n')
+        self.env.update(AI_GATEWAY_REQUIRED='true',AI_GATEWAY_BASE_URL='http://127.0.0.1:'+str(server.server_port)+'/v1',AI_GATEWAY_TOKEN='workspace-fixture-'*4)
+
+    def test_managed_assistant_uses_only_gateway_and_does_not_store_bearer_values(self):
+        self.managed_gateway()
+        self.boot()
+        path=self.workspace/'.config'/'opencode'/'opencode.json'
+        config=json.loads(path.read_text())
+        self.assertEqual(['prodhub'],config['enabled_providers'])
+        self.assertEqual('disabled',config['share'])
+        self.assertEqual('prodhub/approved/model',config['model'])
+        self.assertEqual('{env:AI_GATEWAY_TOKEN}',config['provider']['prodhub']['options']['apiKey'])
+        self.assertNotIn(self.env['AI_GATEWAY_TOKEN'],path.read_text())
+        self.stub('opencode', '#!/bin/sh\nif [ "$1" = "--version" ]; then echo fixture; else printf "%s" "$OPENCODE_CONFIG_CONTENT"; fi\n')
+        wrapper=self.workspace/'.opencode'/'bin'/'opencode'
+        result=subprocess.run(['sh',str(wrapper)],env=self.env,text=True,capture_output=True,timeout=10)
+        self.assertEqual(0,result.returncode,result.stderr)
+        self.assertEqual(['prodhub'],json.loads(result.stdout)['enabled_providers'])
+        self.assertNotIn(self.env['AI_GATEWAY_TOKEN'],result.stdout+result.stderr)
+        self.assertEqual(['/v1/models','/v1/models'],self.gateway_requests)
+
+    def test_managed_outage_never_falls_back_to_a_direct_provider(self):
+        self.managed_gateway(status=503)
+        result=self.boot()
+        self.assertIn('direct-provider fallback is disabled',result.stderr)
+        config=json.loads((self.workspace/'.config'/'opencode'/'opencode.json').read_text())
+        self.assertEqual(['prodhub'],config['enabled_providers'])
+        self.assertEqual({},config['provider']['prodhub']['models'])
+        wrapper=self.workspace/'.opencode'/'bin'/'opencode'
+        result=subprocess.run(['sh',str(wrapper)],env=self.env,text=True,capture_output=True,timeout=10)
+        self.assertNotEqual(0,result.returncode)
+        self.assertNotIn('no-provider-key',result.stdout)
+        self.assertNotIn(self.env['AI_GATEWAY_TOKEN'],result.stdout+result.stderr)
+
     def test_repository_startup_fetches_scm_only_and_needs_no_provider_key_file(self):
         requests = []
         class Handler(BaseHTTPRequestHandler):
