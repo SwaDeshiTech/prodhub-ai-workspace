@@ -3,6 +3,73 @@ set -u
 
 mkdir -p /workspace
 
+# Managed mode receives a workspace-bound gateway token, never provider credentials.
+configure_managed_gateway() {
+  gateway_config_dir="${XDG_CONFIG_HOME:-/workspace/.config}/opencode"
+  mkdir -p "$gateway_config_dir"
+  python - "$gateway_config_dir/opencode.json" <<'PYGATEWAY'
+import json, os, sys, urllib.request, urllib.parse
+path = sys.argv[1]
+try:
+    with open(path) as f: config = json.load(f)
+except (OSError, ValueError):
+    config = {}
+config.update({"$schema":"https://opencode.ai/config.json", "enabled_providers":["prodhub"],
+               "share":"disabled", "autoupdate":False, "model":"prodhub/unavailable", "small_model":"prodhub/unavailable"})
+config.pop("update",None)
+config["provider"]={"prodhub":{"npm":"@ai-sdk/openai-compatible","name":"ProdHub AI Gateway",
+                    "options":{"baseURL":"http://prodhub-ai-gateway.prodhub-ai-gateway.svc.cluster.local:8080/v1",
+                               "apiKey":"{env:AI_GATEWAY_TOKEN}"},"models":{}}}
+config.setdefault("permission",{})["websearch"]="deny"
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+ready = False
+try:
+    base = os.environ.get("AI_GATEWAY_BASE_URL", "").rstrip("/")
+    url = urllib.parse.urlsplit(base)
+    internal = url.hostname == "prodhub-ai-gateway.prodhub-ai-gateway.svc.cluster.local" and url.port == 8080
+    loopback = url.hostname in ("127.0.0.1", "::1")
+    if url.username or url.password or url.query or url.fragment or url.path != "/v1" or not url.hostname:
+        raise ValueError("invalid endpoint")
+    if url.scheme != "https" and not (url.scheme == "http" and (internal or loopback)):
+        raise ValueError("invalid transport")
+    token = os.environ.get("AI_GATEWAY_TOKEN", "")
+    if not 32 <= len(token) <= 4096 or "\n" in token or "\r" in token: raise ValueError("missing identity")
+    request = urllib.request.Request(base+"/models", headers={"Authorization":"Bearer "+token})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(request, timeout=5) as response:
+        raw = response.read(65537)
+    if len(raw)>65536: raise ValueError("oversized catalog")
+    rows=json.loads(raw)["data"]
+    if not isinstance(rows,list) or not 1 <= len(rows) <= 64: raise ValueError("no approved models")
+    models={}
+    for row in rows:
+        alias=row["id"]
+        if not isinstance(alias,str) or not 1<=len(alias)<=128 or any(c in alias for c in "\r\n") or alias in models:
+            raise ValueError("invalid catalog")
+        context=int(row.get("context_window",8192)); output=int(row.get("max_output_tokens",1024))
+        if not 1 <= output < context <= 10000000: raise ValueError("invalid limits")
+        models[alias]={"name":alias,"tool_call":True,"attachment":False,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":context,"output":output}}
+    provider=config["provider"]["prodhub"]
+    provider["models"]=models;provider["options"]["baseURL"]=base
+    chosen=sorted(models)[0]
+    config["model"]="prodhub/"+chosen;config["small_model"]=config["model"]
+    ready=True
+except Exception:
+    # Provider responses, URLs with credentials and token values must never be logged.
+    print("Managed AI Gateway is unavailable or has no approved models; direct-provider fallback is disabled.", file=sys.stderr)
+with open(path,"w") as f: json.dump(config,f,indent=2);f.write("\n")
+os.chmod(path,0o600)
+sys.exit(0 if ready else 1)
+PYGATEWAY
+}
+
+entrypoint_file="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+if [ "${1:-}" = "--configure-gateway" ]; then
+  configure_managed_gateway
+  exit $?
+fi
+
 configure_opencode() {
   opencode_config_dir="${XDG_CONFIG_HOME:-/workspace/.config}/opencode"
   mkdir -p "$opencode_config_dir"
@@ -88,6 +155,9 @@ EOF
 }
 
 configure_opencode
+if [ "${AI_GATEWAY_REQUIRED:-false}" = "true" ]; then
+  configure_managed_gateway || true
+fi
 write_workspace_instructions
 
 # Workspaces do not require an LLM gateway or automatically receive provider
@@ -97,7 +167,11 @@ if [ -f /workspace/.ai-env ] || [ -L /workspace/.ai-env ]; then
     echo "Legacy provider credential cache could not be removed; it will not be loaded." >&2
   fi
 fi
-echo "Provider API key injection is disabled. Configure AI access in your tool if needed."
+if [ "${AI_GATEWAY_REQUIRED:-false}" = "true" ]; then
+  echo "Managed AI calls use ProdHub AI Gateway and administrator-approved models."
+else
+  echo "Provider API key injection is disabled. Configure AI access in your tool if needed."
+fi
 
 configure_opencode_command() {
   opencode_wrapper_dir="/workspace/.opencode/bin"
@@ -115,6 +189,12 @@ if [ -f /workspace/repository/.env ]; then
   set -a
   . /workspace/repository/.env
   set +a
+fi
+if [ "${AI_GATEWAY_REQUIRED:-false}" = "true" ]; then
+  sh "$entrypoint_file" --configure-gateway || exit 1
+  export OPENCODE_CONFIG_CONTENT="\$(cat "$opencode_config_dir/opencode.json")"
+  export OPENCODE_DISABLE_SHARE=1
+  export OPENCODE_DISABLE_MODELS_FETCH=1
 fi
 exec "$opencode_bin" "\$@"
 EOF
